@@ -2894,3 +2894,28 @@ html:is([data-tema="oscuro"], [data-theme="dark"])
         font-size: var(--ui-fs-10, 10px);
     }
 }
+
+/* Ámbito de corrección por material: no modifica las rejillas existentes. */
+.campo-ambito-correccion {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    margin: 0 0 12px;
+    max-width: 100%;
+}
+.campo-ambito-correccion .input-correccion-ambito {
+    width: 100%;
+    min-width: 0;
+}
+.nota-ambito-correccion {
+    display: block;
+    color: inherit;
+    font-size: var(--ui-fs-10, 10px);
+    line-height: 1.5;
+    opacity: .85;
+    margin: 6px 0 10px;
+    overflow-wrap: anywhere;
+}
+.campo-ambito-correccion .nota-ambito-correccion {
+    margin: 0;
+}

@@ -1352,6 +1352,15 @@ window.ExactitudDespachos = {
     ];
 
 
+    if (numero(resumen.bultosCorreccionTecnica) > 0) {
+      indicadores.push({
+        etiqueta: "Unidades ajustadas por duplicidad técnica",
+        valor: this.formatearNumero(resumen.bultosCorreccionTecnica),
+        color: colorNeutral,
+        tipo: "correccion-tecnica"
+      });
+    }
+
     return indicadores
       .map(
         item => `
@@ -3804,7 +3813,7 @@ window.ExactitudDespachos = {
             <div class="campo-material-verificacion">
 
               <label>
-                Cantidad sistema
+                Cantidad original registrada en PT
               </label>
 
               <input
@@ -3821,7 +3830,7 @@ window.ExactitudDespachos = {
             <div class="campo-material-verificacion">
 
               <label>
-                Cantidad verificada
+                Cantidad comparada (SAP o física)
               </label>
 
               <input
@@ -3839,7 +3848,7 @@ window.ExactitudDespachos = {
                     : ""
                 }"
                 ${
-                  modoConsulta
+                  modoConsulta || (linea.Ambito_Correccion && Number(linea.Cantidad_Correccion || 0) > 0)
                     ? "disabled"
                     : ""
                 }
@@ -3892,6 +3901,22 @@ window.ExactitudDespachos = {
 
           </div>
 
+
+          ${linea.Ambito_Correccion && Number(linea.Cantidad_Correccion || 0) > 0
+            ? `<p class="nota-ambito-correccion"><strong>Ámbito registrado:</strong>
+                ${this.escapar(this.obtenerDescripcionAmbitoCorreccion(linea.Ambito_Correccion))}
+                ${linea.Ambito_Correccion !== "SAP"
+                  ? " · Cantidad resultante de esta corrección: " + this.formatearNumero(
+                      Number(linea.Cantidad_Sistema || 0) +
+                      Math.sign(Number(linea.Diferencia || 0)) * Number(linea.Cantidad_Correccion || 0)
+                    )
+                  : ""}
+              </p>` : ""}
+          <p class="nota-ambito-correccion">
+            Para diferencias SAP, indique lo transferido originalmente en SAP (puede ser 0).
+            Para corregir el conduce, indique la cantidad que realmente se despachó.
+            El ámbito se selecciona al registrar la corrección.
+          </p>
 
           <div class="detalle-resultado-material">
 
@@ -3986,6 +4011,12 @@ window.ExactitudDespachos = {
       ] ||
       {};
 
+    const ambitoSeleccionado = String(
+      temporal.ambitoCorreccion || linea.Ambito_Correccion || ""
+    ).trim();
+    const ambitoBloqueado = Number(linea.Cantidad_Correccion || 0) > 0 &&
+      Boolean(linea.Ambito_Correccion);
+
     const tipoSeleccionado =
       String(
         temporal.tipoCorreccion ||
@@ -3993,10 +4024,8 @@ window.ExactitudDespachos = {
         ""
       ).trim();
 
-    const esCruce =
-      this.esTipoCruceMaterial(
-        tipoSeleccionado
-      );
+    const esCruce = ambitoSeleccionado === "CONDUCE_OPERATIVO" &&
+      this.esTipoCruceMaterial(tipoSeleccionado);
 
     return `
 
@@ -4007,9 +4036,17 @@ window.ExactitudDespachos = {
           <i class="fa-solid fa-triangle-exclamation"></i>
 
           Corrección del material
-
         </div>
 
+        <div class="campo-correccion-material campo-ambito-correccion">
+          <label>¿Dónde se realiza la corrección?</label>
+          <select class="input-correccion-ambito" ${modoConsulta || ambitoBloqueado ? "disabled" : ""}>
+            ${this.renderOpcionesAmbitoCorreccion(ambitoSeleccionado)}
+          </select>
+          <small class="nota-ambito-correccion explicacion-ambito-correccion">
+            ${this.escapar(this.obtenerDescripcionAmbitoCorreccion(ambitoSeleccionado))}
+          </small>
+        </div>
 
         <div class="campos-correccion-material">
 
@@ -4054,7 +4091,7 @@ window.ExactitudDespachos = {
             >
 
               ${this.renderOpcionesTipoCorreccion(
-                tipoSeleccionado
+                tipoSeleccionado, ambitoSeleccionado
               )}
 
             </select>
@@ -4151,7 +4188,7 @@ window.ExactitudDespachos = {
                 >
 
                 <span>
-                  Incluir este material en la próxima corrección SAP
+                  Incluir este material en la próxima corrección
                 </span>
 
               </label>
@@ -4468,79 +4505,53 @@ window.ExactitudDespachos = {
   },
 
 
-  renderOpcionesTipoCorreccion(
-    seleccionado
-  ) {
-
-    const opciones = [
-
-      ["", "Seleccionar"],
-
-      [
-        "REPOSICIÓN DE FALTANTE",
-        "Reposición de faltante"
-      ],
-
-      [
-        "RETORNO DE SOBRANTE",
-        "Retorno de sobrante"
-      ],
-
-      [
-        "AJUSTE DOCUMENTAL",
-        "Ajuste documental"
-      ],
-
-      [
-        "CORRECCIÓN DE CONTEO",
-        "Corrección de conteo"
-      ],
-
-      [
-        "CRUCE DE MATERIAL",
-        "Cruce de material"
-      ],
-
-      [
-        "OTRA",
-        "Otra"
-      ]
-
-    ];
-
-    return opciones
-      .map(
-        opcion => `
-
-          <option
-            value="${this.escapar(
-              opcion[0]
-            )}"
-            ${
-              String(
-                opcion[0]
-              ) ===
-              String(
-                seleccionado ||
-                ""
-              )
-                ? "selected"
-                : ""
-            }
-          >
-
-            ${this.escapar(
-              opcion[1]
-            )}
-
-          </option>
-
-        `
-      )
-      .join("");
-
+  renderOpcionesAmbitoCorreccion(seleccionado) {
+    return [
+      ["", "Seleccionar ámbito"],
+      ["SAP", "Transferencia SAP (no modifica el conduce)"],
+      ["CONDUCE_OPERATIVO", "Conduce · Error operativo"],
+      ["CONDUCE_TECNICO", "Conduce · Duplicidad del sistema"]
+    ].map(opcion => `
+      <option value="${this.escapar(opcion[0])}" ${opcion[0] === seleccionado ? "selected" : ""}>
+        ${this.escapar(opcion[1])}
+      </option>`).join("");
   },
 
+  obtenerDescripcionAmbitoCorreccion(ambito) {
+    return ({
+      SAP: "Conserva las cantidades físicas y registra el documento SAP de ajuste.",
+      CONDUCE_OPERATIVO: "Modifica la cantidad del conduce y conserva la incidencia en el desempeño.",
+      CONDUCE_TECNICO: "Retira copias completas verificadas; no penaliza al supervisor. Describa la evidencia de la duplicidad. Los movimientos de cámara se revisan por separado."
+    })[ambito] || "Seleccione el lugar donde se está corrigiendo la diferencia.";
+  },
+
+  renderOpcionesTipoCorreccion(seleccionado, ambito) {
+    const opciones = {
+      SAP: [
+        ["REPOSICIÓN DE FALTANTE", "Reposición de faltante"],
+        ["RETORNO DE SOBRANTE", "Retorno de sobrante"],
+        ["AJUSTE DOCUMENTAL", "Ajuste documental"],
+        ["OTRA", "Otra"]
+      ],
+      CONDUCE_OPERATIVO: [
+        ["AJUSTE DE CANTIDAD", "Ajuste de cantidad"],
+        ["CORRECCIÓN DE CONTEO", "Corrección de conteo"],
+        ["CRUCE DE MATERIAL", "Cruce de material"],
+        ["OTRA", "Otra"]
+      ],
+      CONDUCE_TECNICO: [
+        ["DUPLICIDAD DEL SISTEMA", "Duplicidad del sistema"]
+      ]
+    };
+    const tipos = opciones[ambito] || (
+      seleccionado ? [[seleccionado, seleccionado + " (histórico)"]] : []
+    );
+    return [["", "Seleccionar tipo"]].concat(tipos)
+      .map(opcion => `
+        <option value="${this.escapar(opcion[0])}" ${opcion[0] === seleccionado ? "selected" : ""}>
+          ${this.escapar(opcion[1])}
+        </option>`).join("");
+  },
 
   esTipoCruceMaterial(
     valor
@@ -4604,7 +4615,7 @@ window.ExactitudDespachos = {
             </span>
 
             <strong>
-              Un documento SAP puede corregir varios materiales.
+              Seleccione materiales del mismo ámbito para corregirlos juntos.
             </strong>
 
           </div>
@@ -4619,7 +4630,7 @@ window.ExactitudDespachos = {
           <div class="campo-correccion-general">
 
             <label for="documentoSAPCorreccionGeneral">
-              Documento SAP
+              Documento SAP (obligatorio en SAP)
             </label>
 
             <input
@@ -4634,8 +4645,8 @@ window.ExactitudDespachos = {
             >
 
             <small>
-              Puede ingresar varios documentos separados por
-              -, | o ~.
+              Obligatorio para SAP, opcional como evidencia de error operativo
+              y no aplica a duplicidad técnica. Puede separar documentos por -, | o ~.
             </small>
 
           </div>
@@ -4902,6 +4913,22 @@ window.ExactitudDespachos = {
             return;
           }
 
+
+          if (evento.target.matches(".input-correccion-ambito")) {
+            const ambito = evento.target.value;
+            const tipo = tarjeta.querySelector(".input-correccion-tipo");
+            const nota = tarjeta.querySelector(".explicacion-ambito-correccion");
+            if (tipo) {
+              tipo.innerHTML = this.renderOpcionesTipoCorreccion(
+                ambito === "CONDUCE_TECNICO" ? "DUPLICIDAD DEL SISTEMA" : "", ambito
+              );
+            }
+            if (nota) nota.textContent = this.obtenerDescripcionAmbitoCorreccion(ambito);
+            const panel = tarjeta.querySelector(".panel-cruce-material");
+            if (panel) panel.hidden = true;
+            this.capturarCorreccionTemporal(tarjeta);
+            this.actualizarContadorCorrecciones();
+          }
 
           if (
             evento.target.matches(
@@ -5584,6 +5611,8 @@ window.ExactitudDespachos = {
         ".input-correccion-tipo"
       );
 
+    const ambito = obtener(".input-correccion-ambito");
+
     const causa =
       obtener(
         ".input-correccion-causa"
@@ -5670,6 +5699,8 @@ window.ExactitudDespachos = {
         cantidad
           ? cantidad.value
           : "",
+
+      ambitoCorreccion: ambito ? ambito.value : "",
 
       tipoCorreccion:
         tipo
@@ -5807,6 +5838,9 @@ window.ExactitudDespachos = {
 
             cantidadCorreccion:
               item.cantidadCorreccion,
+
+            ambitoCorreccion:
+              item.ambitoCorreccion,
 
             tipoCorreccion:
               item.tipoCorreccion,
@@ -6423,9 +6457,12 @@ window.ExactitudDespachos = {
     }
 
 
-    const cantidad =
-      this.obtenerCorreccionesSeleccionadas()
-        .length;
+    const seleccionadas = this.obtenerCorreccionesSeleccionadas();
+    const cantidad = seleccionadas.length;
+    const documento = document.getElementById("documentoSAPCorreccionGeneral");
+    if (documento && this.estado.modoVista !== "CONSULTA") {
+      documento.disabled = cantidad > 0 && seleccionadas.every(item => item.ambitoCorreccion === "CONDUCE_TECNICO");
+    }
 
 
     contador.textContent =
@@ -6462,6 +6499,14 @@ window.ExactitudDespachos = {
     }
 
 
+    const ambitoOperacion = correcciones[0].ambitoCorreccion;
+    if (!["SAP", "CONDUCE_OPERATIVO", "CONDUCE_TECNICO"].includes(ambitoOperacion) ||
+        correcciones.some(item => !item.ambitoCorreccion || item.ambitoCorreccion !== ambitoOperacion)) {
+      this.notificar("Seleccione un ámbito para cada material. Guarde por separado los materiales de distintos ámbitos.", "advertencia");
+      return;
+    }
+    const esSAP = ambitoOperacion === "SAP";
+
     for (
       let i = 0;
       i < correcciones.length;
@@ -6469,11 +6514,8 @@ window.ExactitudDespachos = {
     ) {
 
       if (
-        String(
-          correcciones[i]
-            .cantidadCorreccion ||
-          ""
-        ).trim() === ""
+        !Number.isFinite(Number(correcciones[i].cantidadCorreccion)) ||
+        Number(correcciones[i].cantidadCorreccion) <= 0
       ) {
 
         this.notificar(
@@ -6636,11 +6678,8 @@ window.ExactitudDespachos = {
 
 
     if (
-      !documento ||
-      !String(
-        documento.value ||
-        ""
-      ).trim()
+      esSAP && (!documento ||
+      !String(documento.value || "").trim())
     ) {
 
       this.notificar(
@@ -6652,6 +6691,26 @@ window.ExactitudDespachos = {
 
     }
 
+
+    const comentarioGeneral = comentario ? String(comentario.value || "").trim() : "";
+    if (correcciones.some(item => !comentarioGeneral &&
+        !String(item.comentarioDiferencia || "").trim() &&
+        !String(item.causaDiferencia || "").trim())) {
+      this.notificar("Justifique todas las correcciones seleccionadas.", "advertencia");
+      return;
+    }
+    if (ambitoOperacion === "CONDUCE_TECNICO" &&
+        correcciones.some(item => !comentarioGeneral && !String(item.comentarioDiferencia || "").trim())) {
+      this.notificar("Describa la duplicidad y cómo confirmó la cantidad despachada.", "advertencia");
+      return;
+    }
+    const documentoSAP = ambitoOperacion !== "CONDUCE_TECNICO" && documento
+      ? String(documento.value || "").trim() : "";
+    const notaPDF = "Ámbito: " + ({
+      SAP: "Transferencia SAP, detalle físico conservado",
+      CONDUCE_OPERATIVO: "Corrección física del conduce",
+      CONDUCE_TECNICO: "Duplicidad del sistema, no imputable al supervisor"
+    })[ambitoOperacion] + (comentarioGeneral ? " | " + comentarioGeneral : "");
 
     const paquete =
       this.estado.paquete ||
@@ -6674,9 +6733,12 @@ window.ExactitudDespachos = {
       "Analista";
 
 
+    if (this._guardandoCorreccionGeneralPT) return;
+    this._guardandoCorreccionGeneralPT = true;
+
     this.mostrarCarga(
       "Guardando corrección",
-      "Validando el documento SAP y actualizando los materiales."
+      esSAP ? "Registrando la transferencia SAP sin cambiar el detalle físico." : "Validando la corrección del detalle físico."
     );
 
 
@@ -6697,7 +6759,7 @@ window.ExactitudDespachos = {
             verificacion.ID_Verificacion,
 
           documentoSAP:
-            documento.value,
+            documentoSAP,
 
           comentarioGeneral:
             comentario
@@ -6716,6 +6778,9 @@ window.ExactitudDespachos = {
 
                 cantidadCorreccion:
                   item.cantidadCorreccion,
+
+                ambitoCorreccion:
+                  item.ambitoCorreccion,
 
                 tipoCorreccion:
                   item.tipoCorreccion,
@@ -6792,7 +6857,7 @@ window.ExactitudDespachos = {
 
 		this.mostrarCarga(
 		  "Generando conduce corregido",
-		  "Recalculando el documento oficial con las cantidades verificadas."
+		  esSAP ? "Generando una versión con las cantidades físicas conservadas." : "Generando una versión con el detalle físico corregido."
 		);
 
 
@@ -6850,12 +6915,10 @@ window.ExactitudDespachos = {
             corregidoPor,
 
           documentoSAP:
-            documento.value,
+            documentoSAP || "No aplica (corrección del conduce)",
 
           comentarioCorreccion:
-            comentario
-              ? comentario.value
-              : ""
+            notaPDF
 
         });
 
@@ -6957,6 +7020,7 @@ window.ExactitudDespachos = {
 
     } finally {
 
+      this._guardandoCorreccionGeneralPT = false;
       this.ocultarCarga();
 
     }

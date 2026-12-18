@@ -3418,7 +3418,7 @@ window.ExactitudDespachos = {
               <div class="acciones-verificacion-masiva">
                 <div>
                   <strong>Guardar verificación completa</strong>
-                  <span>Las cantidades se conservan localmente hasta realizar este único guardado.</span>
+                  <span>Las duplicidades técnicas seleccionadas se regularizan aquí, sin documento SAP.</span>
                 </div>
                 <button type="button" id="btnGuardarVerificacionMasiva" class="btn-guardar-verificacion-masiva">
                   <i class="fa-solid fa-floppy-disk"></i>
@@ -3813,7 +3813,7 @@ window.ExactitudDespachos = {
             <div class="campo-material-verificacion">
 
               <label>
-                Cantidad original registrada en PT
+                Cantidad vigente registrada en PT
               </label>
 
               <input
@@ -3912,6 +3912,13 @@ window.ExactitudDespachos = {
                     )
                   : ""}
               </p>` : ""}
+          ${Number(linea.Cantidad_Tecnica_Ajustada || 0) > 0
+            ? `<p class="nota-ambito-correccion"><strong>Duplicidad técnica regularizada:</strong>
+                original ${this.formatearNumero(linea.Cantidad_PT_Original_Tecnica)} ·
+                ajuste ${this.formatearNumero(linea.Cantidad_Tecnica_Ajustada)} ·
+                cantidad PT vigente ${this.formatearNumero(linea.Cantidad_Sistema)}.
+                Puede registrar la cantidad SAP real en el campo de comparación.
+              </p>` : ""}
           <p class="nota-ambito-correccion">
             Para diferencias SAP, indique lo transferido originalmente en SAP (puede ser 0).
             Para corregir el conduce, indique la cantidad que realmente se despachó.
@@ -3972,12 +3979,14 @@ window.ExactitudDespachos = {
 
 
           ${
-            tieneDiferencia
-              ? this.renderCamposCorreccionMaterial(
-                  linea,
-                  modoConsulta
-                )
-              : ""
+            tieneDiferencia || (!modoConsulta &&
+              this.estado.correccionesTemporales[idDetalle]?.ambitoCorreccion === "CONDUCE_TECNICO")
+              ? this.renderCamposCorreccionMaterial(linea, modoConsulta)
+              : !modoConsulta && Number(linea.Cantidad_Sistema || 0) > 0
+                ? `<button type="button" class="btn-exactitud secundario btn-regularizar-duplicidad">
+                    Regularizar duplicidad del sistema
+                  </button>`
+                : ""
           }
 
         </div>
@@ -4053,7 +4062,7 @@ window.ExactitudDespachos = {
           <div class="campo-correccion-material">
 
             <label>
-              Cantidad a corregir
+              ${ambitoSeleccionado === "CONDUCE_TECNICO" ? "Cantidad duplicada a retirar" : "Cantidad a corregir"}
             </label>
 
             <input
@@ -4062,9 +4071,11 @@ window.ExactitudDespachos = {
               step="0.01"
               class="input-correccion-cantidad"
               value="${this.escapar(
-                temporal.cantidadCorreccion ||
-                ""
+                ambitoSeleccionado === "CONDUCE_TECNICO"
+                  ? this.calcularCantidadDuplicadaPT(linea, this.estado.verificacionTemporal[idDetalle])
+                  : temporal.cantidadCorreccion || ""
               )}"
+              ${ambitoSeleccionado === "CONDUCE_TECNICO" ? "readonly" : ""}
               ${
                 modoConsulta
                   ? "disabled"
@@ -4521,7 +4532,7 @@ window.ExactitudDespachos = {
     return ({
       SAP: "Conserva las cantidades físicas y registra el documento SAP de ajuste.",
       CONDUCE_OPERATIVO: "Modifica la cantidad del conduce y conserva la incidencia en el desempeño.",
-      CONDUCE_TECNICO: "Retira copias completas verificadas; no penaliza al supervisor. Describa la evidencia de la duplicidad. Los movimientos de cámara se revisan por separado."
+      CONDUCE_TECNICO: "Indique la cantidad física real y guarde con el botón rojo. Se retiran las copias verificadas sin SAP ni penalización. Los movimientos de cámara se revisan aparte."
     })[ambito] || "Seleccione el lugar donde se está corrigiendo la diferencia.";
   },
 
@@ -4796,6 +4807,24 @@ window.ExactitudDespachos = {
           }
 
 
+          const regularizar = evento.target.closest(".btn-regularizar-duplicidad");
+          if (regularizar) {
+            evento.preventDefault();
+            const tarjeta = regularizar.closest(".tarjeta-material-verificacion");
+            if (!tarjeta) return;
+            this.capturarVerificacionTemporal(tarjeta);
+            const id = tarjeta.dataset.idDetalle;
+            this.estado.correccionesTemporales[id] = {
+              ambitoCorreccion: "CONDUCE_TECNICO",
+              tipoCorreccion: "DUPLICIDAD DEL SISTEMA",
+              incluir: true
+            };
+            this.estado.materialesAbiertos[id] = true;
+            lista.innerHTML = this.renderMaterialesVerificacion();
+            this.conectarEventosVerificacion();
+            return;
+          }
+
           const buscarMaterial =
             evento.target.closest(
               ".btn-buscar-material-cruce"
@@ -4870,9 +4899,8 @@ window.ExactitudDespachos = {
             )
           ) {
 
-            this.capturarVerificacionTemporal(
-              tarjeta
-            );
+            this.capturarVerificacionTemporal(tarjeta);
+            this.actualizarCantidadDuplicadaTarjetaPT(tarjeta);
 
           }
 
@@ -4926,6 +4954,11 @@ window.ExactitudDespachos = {
             if (nota) nota.textContent = this.obtenerDescripcionAmbitoCorreccion(ambito);
             const panel = tarjeta.querySelector(".panel-cruce-material");
             if (panel) panel.hidden = true;
+            if (ambito === "CONDUCE_TECNICO") {
+              const check = tarjeta.querySelector(".check-incluir-correccion");
+              if (check) check.checked = true;
+            }
+            this.actualizarCantidadDuplicadaTarjetaPT(tarjeta);
             this.capturarCorreccionTemporal(tarjeta);
             this.actualizarContadorCorrecciones();
           }
@@ -5091,7 +5124,52 @@ window.ExactitudDespachos = {
   },
 
 
+  calcularCantidadDuplicadaPT(linea, temporal) {
+    const valor = temporal && Object.prototype.hasOwnProperty.call(temporal, "cantidadVerificada")
+      ? temporal.cantidadVerificada : linea.Cantidad_Verificada;
+    if (String(valor ?? "").trim() === "" || !Number.isFinite(Number(valor))) return "";
+    return Math.max(0, Math.round((Number(linea.Cantidad_Sistema || 0) - Number(valor)) * 100) / 100);
+  },
+
+  actualizarCantidadDuplicadaTarjetaPT(tarjeta) {
+    const ambito = tarjeta.querySelector(".input-correccion-ambito");
+    const cantidad = tarjeta.querySelector(".input-correccion-cantidad");
+    if (!ambito || !cantidad) return;
+    const tecnico = ambito.value === "CONDUCE_TECNICO";
+    cantidad.readOnly = tecnico;
+    const etiqueta = cantidad.closest(".campo-correccion-material")?.querySelector("label");
+    if (etiqueta) etiqueta.textContent = tecnico ? "Cantidad duplicada a retirar" : "Cantidad a corregir";
+    if (!tecnico) return;
+    const id = tarjeta.dataset.idDetalle;
+    const linea = (this.estado.paquete?.detalle || []).find(x => String(x.ID_Detalle_Verificacion) === id);
+    if (linea) cantidad.value = this.calcularCantidadDuplicadaPT(linea, this.estado.verificacionTemporal[id]);
+    this.capturarCorreccionTemporal(tarjeta);
+  },
+
+  capturarCorreccionesVisiblesPT() {
+    const lista = document.getElementById("listaMaterialesVerificacion");
+    if (!lista) return;
+    lista.querySelectorAll(".tarjeta-material-verificacion").forEach(tarjeta => {
+      this.capturarVerificacionTemporal(tarjeta);
+      if (tarjeta.querySelector(".input-correccion-ambito")) {
+        this.actualizarCantidadDuplicadaTarjetaPT(tarjeta);
+        this.capturarCorreccionTemporal(tarjeta);
+      }
+    });
+  },
+
   async guardarVerificacionMasiva() {
+    if (this._guardandoCorreccionGeneralPT || this._guardandoVerificacionMasivaPT) return;
+    this.capturarCorreccionesVisiblesPT();
+    const tecnicas = this.obtenerCorreccionesSeleccionadas()
+      .filter(item => item.ambitoCorreccion === "CONDUCE_TECNICO");
+    if (tecnicas.length) {
+      // Corregir primero el dato físico; no convertirlo en una diferencia SAP.
+      // Los demás borradores locales se conservan para la siguiente operación.
+      await this.guardarCorreccionGeneral({ correcciones: tecnicas });
+      return;
+    }
+
 
     const lista =
       document.getElementById(
@@ -5205,8 +5283,7 @@ window.ExactitudDespachos = {
 
     const sesion =
       this.obtenerSesion();
-
-
+    this._guardandoVerificacionMasivaPT = true;
     this.mostrarCarga(
       "Guardando verificación",
       "Procesando todas las líneas y calculando sus diferencias."
@@ -5240,11 +5317,8 @@ window.ExactitudDespachos = {
       await this.recargarPaqueteActual();
 
 
-      const existenDiferencias =
-        Boolean(
-          respuesta.data &&
-          respuesta.data.existenDiferencias
-        );
+      const existenDiferencias = (this.estado.paquete?.detalle || [])
+        .some(linea => this.valorPendienteLinea(linea) > 0);
 
 
       if (!existenDiferencias) {
@@ -5275,7 +5349,7 @@ window.ExactitudDespachos = {
 
 
     } finally {
-
+      this._guardandoVerificacionMasivaPT = false;
       this.ocultarCarga();
 
     }
@@ -5296,7 +5370,7 @@ window.ExactitudDespachos = {
 
     const primera =
       detalle.find(
-        linea => Number(linea.Diferencia || 0) !== 0
+        linea => this.valorPendienteLinea(linea) > 0
       );
 
 
@@ -6479,10 +6553,11 @@ window.ExactitudDespachos = {
   /**
    * Guarda un SAP para varias líneas.
    */
-  async guardarCorreccionGeneral() {
-
-    const correcciones =
-      this.obtenerCorreccionesSeleccionadas();
+  async guardarCorreccionGeneral(opciones = {}) {
+    if (this._guardandoCorreccionGeneralPT || this._guardandoVerificacionMasivaPT) return;
+    this.capturarCorreccionesVisiblesPT();
+    const correcciones = (opciones.correcciones || this.obtenerCorreccionesSeleccionadas())
+      .map(item => Object.assign({}, item));
 
 
     if (
@@ -6506,7 +6581,33 @@ window.ExactitudDespachos = {
       return;
     }
     const esSAP = ambitoOperacion === "SAP";
-
+    const esTecnica = ambitoOperacion === "CONDUCE_TECNICO";
+    if (esTecnica) {
+      const lineasPT = this.estado.paquete?.detalle || [];
+      for (const item of correcciones) {
+        const id = item.idDetalleVerificacion;
+        const linea = lineasPT.find(x => String(x.ID_Detalle_Verificacion) === String(id));
+        if (!linea) {
+          this.notificar("Recargue la verificación antes de regularizar la duplicidad.", "advertencia");
+          return;
+        }
+        const temporal = this.estado.verificacionTemporal[id] || {};
+        const fisica = Object.prototype.hasOwnProperty.call(temporal, "cantidadVerificada")
+          ? temporal.cantidadVerificada : linea.Cantidad_Verificada;
+        const tarimas = Object.prototype.hasOwnProperty.call(temporal, "tarimasVerificadas")
+          ? temporal.tarimasVerificadas : linea.Tarimas_Verificadas;
+        const ajuste = this.calcularCantidadDuplicadaPT(linea, temporal);
+        if (String(fisica ?? "").trim() === "" || !Number.isFinite(Number(fisica)) ||
+            Number(fisica) < 0 || !Number.isFinite(Number(ajuste)) || Number(ajuste) <= 0) {
+          this.notificar("Indique la cantidad física real, menor que la registrada en PT, del material " + linea.Material + ".", "advertencia");
+          return;
+        }
+        item.cantidadFisicaConfirmada = Number(fisica);
+        item.tarimasFisicasConfirmadas = tarimas ?? "";
+        item.cantidadCorreccion = Number(ajuste);
+        item.tipoCorreccion = "DUPLICIDAD DEL SISTEMA";
+      }
+    }
     for (
       let i = 0;
       i < correcciones.length;
@@ -6693,17 +6794,13 @@ window.ExactitudDespachos = {
 
 
     const comentarioGeneral = comentario ? String(comentario.value || "").trim() : "";
-    if (correcciones.some(item => !comentarioGeneral &&
+    if (!esTecnica && correcciones.some(item => !comentarioGeneral &&
         !String(item.comentarioDiferencia || "").trim() &&
         !String(item.causaDiferencia || "").trim())) {
       this.notificar("Justifique todas las correcciones seleccionadas.", "advertencia");
       return;
     }
-    if (ambitoOperacion === "CONDUCE_TECNICO" &&
-        correcciones.some(item => !comentarioGeneral && !String(item.comentarioDiferencia || "").trim())) {
-      this.notificar("Describa la duplicidad y cómo confirmó la cantidad despachada.", "advertencia");
-      return;
-    }
+
     const documentoSAP = ambitoOperacion !== "CONDUCE_TECNICO" && documento
       ? String(documento.value || "").trim() : "";
     const notaPDF = "Ámbito: " + ({
@@ -6735,6 +6832,7 @@ window.ExactitudDespachos = {
 
     if (this._guardandoCorreccionGeneralPT) return;
     this._guardandoCorreccionGeneralPT = true;
+    let registroConfirmado = false;
 
     this.mostrarCarga(
       "Guardando corrección",
@@ -6779,6 +6877,9 @@ window.ExactitudDespachos = {
                 cantidadCorreccion:
                   item.cantidadCorreccion,
 
+                cantidadFisicaConfirmada: esTecnica ? item.cantidadFisicaConfirmada : undefined,
+                tarimasFisicasConfirmadas: esTecnica ? item.tarimasFisicasConfirmadas : undefined,
+
                 ambitoCorreccion:
                   item.ambitoCorreccion,
 
@@ -6816,9 +6917,15 @@ window.ExactitudDespachos = {
       }
 
 
+      registroConfirmado = true;
+      if (esTecnica) {
+        correcciones.forEach(item => {
+          delete this.estado.verificacionTemporal[item.idDetalleVerificacion];
+          delete this.estado.correccionesTemporales[item.idDetalleVerificacion];
+        });
+      }
       const resultadoCorreccion =
-        respuesta.data ||
-        {};
+        respuesta.data || {};
 
 
       const conduceCorregido =
@@ -6946,10 +7053,7 @@ window.ExactitudDespachos = {
         {};
 
 
-      this.estado.correccionesTemporales =
-        {};
-
-
+      if (!esTecnica) this.estado.correccionesTemporales = {};
       await this.recargarPaqueteActual();
 
 
@@ -6996,13 +7100,19 @@ window.ExactitudDespachos = {
 
 
       this.notificar(
-        "Corrección aplicada y PDF generado correctamente.",
+        esTecnica
+          ? "Duplicidad regularizada sin SAP. La referencia PT ya está corregida; registre la cantidad SAP real cuando corresponda."
+          : "Corrección aplicada y PDF generado correctamente.",
         "exito"
       );
 
 
     } catch (error) {
-
+      if (registroConfirmado && esTecnica) {
+        try { await this.recargarPaqueteActual(); } catch (errorRecarga) {
+          console.error("No fue posible recargar la regularización confirmada:", errorRecarga);
+        }
+      }
       console.error(
         "Error guardando la corrección general:",
         error
